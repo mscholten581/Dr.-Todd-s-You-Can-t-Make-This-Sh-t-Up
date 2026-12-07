@@ -73,6 +73,10 @@ button{cursor:pointer}
 .dictate svg{flex:none;margin-top:2px;color:var(--cloth)}
 .editor textarea{min-height:46vh;border:1px solid var(--line);border-radius:12px;background:var(--page);padding:16px;font-family:var(--book);font-size:17px;line-height:1.7;resize:vertical;width:100%;box-sizing:border-box}
 .note{font-size:13px;color:var(--muted);margin:0}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--surface)}
+.seg button{border:0;background:transparent;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:600;color:var(--muted)}
+.seg button[aria-pressed="true"]{background:var(--cloth);color:var(--cloth-ink)}
+.titlein[readonly]{color:var(--muted)}
 .inp{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:10px 12px;min-width:0;flex:1}
 .note.err{color:var(--rec)}
 /* book */
@@ -174,20 +178,25 @@ ${String(text).slice(0, 12000)}`;
   }
   throw last;
 }
-// After leaving a story with no title: first-line title right away, then swap in the AI one.
+const MODE_KEY = "storybook-title-mode";
+const defaultTitleMode = () => { try { return localStorage.getItem(MODE_KEY) || "ai"; } catch { return "ai"; } };
+const textHash = t => { let h = 0; for (const c of String(t || "")) h = (h * 31 + c.charCodeAt(0)) | 0; return String(h); };
+const aiAvailable = () => !!caps.sample || (!hasClaude && !!FIREBASE_CONFIG.apiKey);
+// Leaving a story: in AI mode, (re)title it whenever the story changed since its last AI title.
 function finishEdit(id){
   const s = stories[id]; if (!s) return;
   clearTimeout(timers[id]);
-  const wasBlank = !(s.title || "").trim();
   fillTitle(s); persist(id, storyData(s));
-  if (wasBlank && words(s.text) >= 12) autoAiTitle(id, s.title);
+  if (s.titleMode === "ai" && aiAvailable() && words(s.text) >= 12 && s.titledHash !== textHash(s.text)) autoAiTitle(id);
 }
-async function autoAiTitle(id, placeholder){
+async function autoAiTitle(id){
+  const s0 = stories[id]; if (!s0) return;
+  const hash = textHash(s0.text);
   try {
-    const t = await aiTitle(stories[id].text);
+    const t = await aiTitle(s0.text);
     const cur = stories[id];
-    if (t && cur && cur.title === placeholder && editingId !== id){
-      cur.title = t; persist(id, storyData(cur));
+    if (t && cur && cur.titleMode === "ai" && textHash(cur.text) === hash && editingId !== id){
+      cur.title = t; cur.titledHash = hash; persist(id, storyData(cur));
       if (!editingId) render();
       toast("Title added: " + t);
     }
@@ -252,7 +261,7 @@ async function flush(id){
 }
 const timers = {};
 function persistSoon(id, getData){ clearTimeout(timers[id]); setSave("Editing…"); timers[id] = setTimeout(()=>persist(id, getData()), 700); }
-const storyData = s => ({ kind:"story", title:s.title||"", text:s.text||"", order:s.order??0, createdAt:s.createdAt||Date.now(), updatedAt:Date.now(), example:!!s.example });
+const storyData = s => ({ kind:"story", title:s.title||"", titleMode:s.titleMode||"manual", titledHash:s.titledHash||"", text:s.text||"", order:s.order??0, createdAt:s.createdAt||Date.now(), updatedAt:Date.now(), example:!!s.example });
 const bookData = () => ({ kind:"book", title:book.title, subtitle:book.subtitle, author:book.author, dedication:book.dedication });
 
 const PASS_KEY = "storybook-passcode";
@@ -267,7 +276,7 @@ async function sbWrite(id, data){
   const stories_ = bookRef.collection("stories");
   if (data === "__delete") return stories_.doc(id).delete();
   if (data.kind === "book") return bookRef.set({ title:data.title, subtitle:data.subtitle, author:data.author, dedication:data.dedication, updatedAt:Date.now() }, { merge:true });
-  return stories_.doc(id).set({ title:data.title, body:data.text, position:data.order, createdAt:data.createdAt || Date.now(), updatedAt:Date.now() });
+  return stories_.doc(id).set({ title:data.title, titleMode:data.titleMode, titledHash:data.titledHash, body:data.text, position:data.order, createdAt:data.createdAt || Date.now(), updatedAt:Date.now() });
 }
 async function initSb(){
   store = { kind:"sb" };
@@ -300,7 +309,7 @@ function subscribe(){
     }, fail),
     bookRef.collection("stories").onSnapshot(q => {
       const next = {};
-      q.forEach(d => { const r = d.data(); next[d.id] = { id:d.id, title:r.title || "", text:r.body || "", order:r.position ?? 0, createdAt:r.createdAt || 0 }; });
+      q.forEach(d => { const r = d.data(); next[d.id] = { id:d.id, title:r.title || "", titleMode:r.titleMode || "manual", titledHash:r.titledHash || "", text:r.body || "", order:r.position ?? 0, createdAt:r.createdAt || 0 }; });
       if (editingId && stories[editingId]) next[editingId] = stories[editingId];
       stories = next; afterSnap();
     }, fail)
@@ -436,7 +445,7 @@ function renderList(){
   const bind = (id, key) => $(id).addEventListener("input", e => { book[key] = e.target.value; renderHeader(); persistSoon("book", bookData); });
   bind("#bTitle","title"); bind("#bSub","subtitle"); bind("#bAuthor","author"); bind("#bDed","dedication");
   if (readOnly) $("#view").insertAdjacentHTML("afterbegin", `<p class="note" style="margin-bottom:12px">You can read this book. To add or edit stories, ask the person who shared it for edit access.</p>`);
-  if (!readOnly) $("#newStory").onclick = () => { const id=newId(); const max=Math.max(0,...ordered().map(s=>s.order??0)); stories[id]={id,title:"",text:"",order:max+1,createdAt:Date.now()}; editingId=id; persist(id, storyData(stories[id])); render(); setTimeout(()=>$("#storyText")?.focus(),50); };
+  if (!readOnly) $("#newStory").onclick = () => { const id=newId(); const max=Math.max(0,...ordered().map(s=>s.order??0)); stories[id]={id,title:"",titleMode:defaultTitleMode(),text:"",order:max+1,createdAt:Date.now()}; editingId=id; persist(id, storyData(stories[id])); render(); setTimeout(()=>$("#storyText")?.focus(),50); };
   $("#example")?.addEventListener("click", addExample);
   $("#signout")?.addEventListener("click", lockBook);
   $("#view").querySelectorAll("[data-open]").forEach(el => { const open=()=>{ if (readOnly){ const i=ordered().filter(x=>x.text.trim()).findIndex(x=>x.id===el.dataset.open); view="book"; render(); document.getElementById("ch"+(i+1))?.scrollIntoView(); return; } editingId=el.dataset.open; render(); window.scrollTo(0,0);}; el.onclick=open; el.onkeydown=e=>{if(e.key==="Enter")open();}; });
@@ -466,8 +475,15 @@ function renderEditor(){
         <button class="btn quiet" id="back">← All stories</button>
         <span class="stats" id="wc">${words(s.text).toLocaleString()} words</span>
       </div>
-      <input class="titlein" id="storyTitle" placeholder="Title (leave blank and AI will write one)" value="${esc(s.title)}" aria-label="Story title">
-      <div class="row"><button class="btn quiet" id="suggestTitle" style="padding-inline:0">✨ Suggest a title</button><span class="note" id="titleNote"></span></div>
+      <div class="row">
+        <span class="label">Title</span>
+        <div class="seg" role="group" aria-label="Who writes the title">
+          <button id="modeManual" aria-pressed="${s.titleMode!=="ai"}">Write my own</button>
+          <button id="modeAi" aria-pressed="${s.titleMode==="ai"}">Let AI write it</button>
+        </div>
+      </div>
+      <input class="titlein" id="storyTitle" placeholder="${s.titleMode==="ai" ? "AI will title this when you’re done" : "Type a title"}" value="${esc(s.title)}" aria-label="Story title"${s.titleMode==="ai" ? " readonly" : ""}>
+      <div class="row"${s.titleMode==="ai" ? "" : " hidden"}><button class="btn quiet" id="suggestTitle" style="padding-inline:0">✨ Write a title now</button><span class="note" id="titleNote"></span></div>
       <div class="dictate">${MIC}<div><b>Tap the microphone on your keyboard</b> and tell the story out loud. Pause whenever you need to and pick it back up. Leave out patient names, dates and other identifying details.</div></div>
       <textarea id="storyText" placeholder="So it’s three in the morning, and this guy walks in…" aria-label="Story text">${esc(s.text)}</textarea>
       <div class="row">
@@ -493,7 +509,15 @@ function renderEditor(){
   const pb = $("#polish");
   if (caps.sample === false) { pb.hidden = true; $("#polishNote").hidden = true; }
   pb.onclick = () => polish(s);
-  if (!caps.sample && (hasClaude || !FIREBASE_CONFIG.apiKey)) $("#suggestTitle").hidden = true;
+  const setMode = m => {
+    s.titleMode = m; try { localStorage.setItem(MODE_KEY, m); } catch {}
+    persist(s.id, storyData(s));
+    const keep = $("#storyText").value; renderEditor(); $("#storyText").value = keep;
+    if (m === "manual") $("#storyTitle").focus();
+  };
+  $("#modeManual").onclick = () => { if (s.titleMode === "ai") setMode("manual"); };
+  $("#modeAi").onclick = () => { if (s.titleMode !== "ai") setMode("ai"); };
+  if (!aiAvailable()){ $("#modeAi").disabled = true; $("#modeAi").title = "AI titles aren't available here"; }
   $("#suggestTitle").onclick = async () => {
     const b = $("#suggestTitle"), note = $("#titleNote");
     if (words(s.text) < 5){ note.className = "note err"; note.textContent = "Tell a bit of the story first."; return; }
@@ -501,8 +525,8 @@ function renderEditor(){
     try {
       const t = await aiTitle(s.text);
       if (!t) throw new Error();
-      s.title = t; if ($("#storyTitle")) $("#storyTitle").value = t;
-      persist(s.id, storyData(s)); note.textContent = "Tap again for another idea.";
+      s.title = t; s.titledHash = textHash(s.text); if ($("#storyTitle")) $("#storyTitle").value = t;
+      persist(s.id, storyData(s)); note.textContent = "Tap again for a different one.";
     } catch { note.className = "note err"; note.textContent = "Couldn't get a title right now. Try again in a minute."; }
     b.disabled = false;
   };

@@ -141,6 +141,58 @@ function autoTitle(text){
   if (!t) return "";
   return t.split(" ").map((x,i) => (i && SMALL.has(x.toLowerCase())) ? x.toLowerCase() : x.charAt(0).toUpperCase() + x.slice(1)).join(" ");
 }
+// ---------- AI titles ----------
+// On the website: Gemini through Firebase AI Logic. Inside Claude: Claude.
+const AI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"];
+let aiKit = null, aiLoading = null;
+function loadAi(){
+  if (aiLoading) return aiLoading;
+  aiLoading = (async () => {
+    if (hasClaude || !FIREBASE_CONFIG.apiKey) return null;
+    const base = "https://www.gstatic.com/firebasejs/11.10.0/";
+    const { initializeApp } = await import(base + "firebase-app.js");
+    const { getAI, getGenerativeModel, GoogleAIBackend } = await import(base + "firebase-ai.js");
+    const ai = getAI(initializeApp(FIREBASE_CONFIG, "titles"), { backend: new GoogleAIBackend() });
+    return (aiKit = { ai, getGenerativeModel });
+  })().catch(() => null);
+  return aiLoading;
+}
+const cleanTitle = t => String(t || "").trim().split("\n")[0].replace(/^title:\s*/i, "").replace(/^["'“”*#\s]+|["'“”*.\s]+$/g, "").slice(0, 80);
+async function aiTitle(text){
+  const prompt = `Write a title for this story from an emergency physician's career. It will be a chapter title in a funny, frank book called "${book.title || DEFAULT_BOOK.title}".
+Rules: 2 to 7 words. Draw it from the story's most memorable detail. Witty is good; no spoilers of the punchline, no patient names, no quotation marks, no ending punctuation.
+Reply with the title only.
+
+STORY:
+${String(text).slice(0, 12000)}`;
+  if (caps.sample){ const r = await caps.sample(prompt, { modelTier:"quick" }); return cleanTitle(r.text); }
+  const kit = await loadAi(); if (!kit) throw new Error("unavailable");
+  let last;
+  for (const model of AI_MODELS){
+    try { const r = await kit.getGenerativeModel(kit.ai, { model }).generateContent(prompt); return cleanTitle(r.response.text()); }
+    catch(e){ last = e; if (!/not.?found|404|not supported|deprecat|retired/i.test(String(e?.message))) break; }
+  }
+  throw last;
+}
+// After leaving a story with no title: first-line title right away, then swap in the AI one.
+function finishEdit(id){
+  const s = stories[id]; if (!s) return;
+  clearTimeout(timers[id]);
+  const wasBlank = !(s.title || "").trim();
+  fillTitle(s); persist(id, storyData(s));
+  if (wasBlank && words(s.text) >= 12) autoAiTitle(id, s.title);
+}
+async function autoAiTitle(id, placeholder){
+  try {
+    const t = await aiTitle(stories[id].text);
+    const cur = stories[id];
+    if (t && cur && cur.title === placeholder && editingId !== id){
+      cur.title = t; persist(id, storyData(cur));
+      if (!editingId) render();
+      toast("Title added: " + t);
+    }
+  } catch {}
+}
 const titleOf = s => (s.title || "").trim() || autoTitle(s.text) || "Untitled story";
 function fillTitle(s){ if (s && !(s.title || "").trim()){ const t = autoTitle(s.text); if (t) s.title = t; } }
 const MIC = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
@@ -414,7 +466,8 @@ function renderEditor(){
         <button class="btn quiet" id="back">← All stories</button>
         <span class="stats" id="wc">${words(s.text).toLocaleString()} words</span>
       </div>
-      <input class="titlein" id="storyTitle" placeholder="Title (or leave blank and the first line becomes the title)" value="${esc(s.title)}" aria-label="Story title">
+      <input class="titlein" id="storyTitle" placeholder="Title (leave blank and AI will write one)" value="${esc(s.title)}" aria-label="Story title">
+      <div class="row"><button class="btn quiet" id="suggestTitle" style="padding-inline:0">✨ Suggest a title</button><span class="note" id="titleNote"></span></div>
       <div class="dictate">${MIC}<div><b>Tap the microphone on your keyboard</b> and tell the story out loud. Pause whenever you need to and pick it back up. Leave out patient names, dates and other identifying details.</div></div>
       <textarea id="storyText" placeholder="So it’s three in the morning, and this guy walks in…" aria-label="Story text">${esc(s.text)}</textarea>
       <div class="row">
@@ -428,7 +481,7 @@ function renderEditor(){
   const sync = () => { s.text = $("#storyText").value; s.title = $("#storyTitle").value; $("#wc").textContent = words(s.text).toLocaleString()+" words"; persistSoon(s.id, () => storyData(s)); };
   $("#storyText").addEventListener("input", sync);
   $("#storyTitle").addEventListener("input", sync);
-  const close = () => { clearTimeout(timers[s.id]); fillTitle(s); persist(s.id, storyData(s)); editingId=null; render(); };
+  const close = () => { editingId=null; finishEdit(s.id); render(); };
   $("#back").onclick = close; $("#done").onclick = () => { close(); toast("Story saved"); };
   let armed = false;
   $("#del").onclick = e => {
@@ -440,6 +493,19 @@ function renderEditor(){
   const pb = $("#polish");
   if (caps.sample === false) { pb.hidden = true; $("#polishNote").hidden = true; }
   pb.onclick = () => polish(s);
+  if (!caps.sample && (hasClaude || !FIREBASE_CONFIG.apiKey)) $("#suggestTitle").hidden = true;
+  $("#suggestTitle").onclick = async () => {
+    const b = $("#suggestTitle"), note = $("#titleNote");
+    if (words(s.text) < 5){ note.className = "note err"; note.textContent = "Tell a bit of the story first."; return; }
+    b.disabled = true; note.className = "note"; note.textContent = "Thinking…";
+    try {
+      const t = await aiTitle(s.text);
+      if (!t) throw new Error();
+      s.title = t; if ($("#storyTitle")) $("#storyTitle").value = t;
+      persist(s.id, storyData(s)); note.textContent = "Tap again for another idea.";
+    } catch { note.className = "note err"; note.textContent = "Couldn't get a title right now. Try again in a minute."; }
+    b.disabled = false;
+  };
 }
 
 async function polish(s){
@@ -570,8 +636,8 @@ async function exportFile(kind, list){
 }
 
 // ---------- boot ----------
-$("#tabStories").onclick = () => { if (editingId && stories[editingId]) { clearTimeout(timers[editingId]); fillTitle(stories[editingId]); persist(editingId, storyData(stories[editingId])); } editingId=null; view="stories"; render(); };
-$("#tabBook").onclick = () => { if (editingId && stories[editingId]) { clearTimeout(timers[editingId]); fillTitle(stories[editingId]); persist(editingId, storyData(stories[editingId])); } editingId=null; view="book"; render(); window.scrollTo(0,0); };
+$("#tabStories").onclick = () => { if (editingId && stories[editingId]) { const id = editingId; editingId=null; finishEdit(id); } editingId=null; view="stories"; render(); };
+$("#tabBook").onclick = () => { if (editingId && stories[editingId]) { const id = editingId; editingId=null; finishEdit(id); } editingId=null; view="book"; render(); window.scrollTo(0,0); };
 render();
 initStore();
 use("sample").then(s => { caps.sample = s || false; if (editingId) renderEditor(); });

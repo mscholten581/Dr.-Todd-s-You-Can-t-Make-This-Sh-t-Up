@@ -147,7 +147,8 @@ function autoTitle(text){
 }
 // ---------- AI titles ----------
 // On the website: Gemini through Firebase AI Logic. Inside Claude: Claude.
-const AI_MODELS = ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-flash-latest"];
+// Tried in order; the next one is used if a model is busy or retired.
+const AI_MODELS = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest"];
 let aiKit = null, aiLoading = null;
 function loadAi(){
   if (aiLoading) return aiLoading;
@@ -174,7 +175,7 @@ ${String(text).slice(0, 12000)}`;
   let last;
   for (const model of AI_MODELS){
     try { const r = await kit.getGenerativeModel(kit.ai, { model }).generateContent(prompt); return cleanTitle(r.response.text()); }
-    catch(e){ last = e; if (!/not.?found|404|not supported|deprecat|retired/i.test(String(e?.message))) break; }
+    catch(e){ last = e; }
   }
   throw last;
 }

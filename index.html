@@ -115,7 +115,8 @@ button{cursor:pointer}
 <div class="toast" id="toast" hidden></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-firestore-compat.js"></script>
 <script>
 (() => {
 const $ = (s, r = document) => r.querySelector(s);
@@ -154,10 +155,19 @@ let caps = { sample: null, downloads: null };
 let readOnly = false, signedOut = false;
 const hasClaude = !!(window.claude && typeof window.claude.use === "function");
 // Shared saving on the public website (Supabase). Used only outside Claude.
-const SUPABASE_URL = "https://bxskhievxihyxtsrepkf.supabase.co";
-const SUPABASE_KEY = "sb_publishable_fILO3TRgJPuvt_tKGauUqQ_pOZzYc8a";
-const useSb = !hasClaude && /^https:\/\//.test(SUPABASE_URL) && !!(window.supabase && window.supabase.createClient);
-let sb = null, sbUser = null, sbChannel = null, needSignIn = false, notAllowed = false, sbTimer;
+// Shared saving on the public website (Firebase Firestore). Used only outside Claude.
+// Paste the web app config from Firebase: Project settings → Your apps → SDK setup and configuration → Config.
+const FIREBASE_CONFIG = {
+  apiKey: "",
+  authDomain: "",
+  projectId: "",
+  appId: ""
+};
+// The old Supabase book, read once to copy its stories into Firebase.
+const OLD_SUPABASE_URL = "https://bxskhievxihyxtsrepkf.supabase.co";
+const OLD_SUPABASE_KEY = "sb_publishable_fILO3TRgJPuvt_tKGauUqQ_pOZzYc8a";
+const useSb = !hasClaude && !!FIREBASE_CONFIG.projectId && !!(window.firebase && window.firebase.firestore);
+let fs = null, bookRef = null, unsubs = [], sbUser = null, needSignIn = false, firstSnap = true, pendingCreate = "";
 const use = n => hasClaude ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
 let store = null;               // {kind:"db"|"local"}
 let toastTimer;
@@ -196,45 +206,74 @@ const bookData = () => ({ kind:"book", title:book.title, subtitle:book.subtitle,
 const PASS_KEY = "storybook-passcode";
 const getPass = () => { try { return localStorage.getItem(PASS_KEY) || ""; } catch { return ""; } };
 const setPass = v => { try { v ? localStorage.setItem(PASS_KEY, v) : localStorage.removeItem(PASS_KEY); } catch {} };
-let sbPass = "", sbPoll = null, gateMsg = "";
+let gateMsg = "";
+async function hashPass(p){
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("dr-todd-book:" + p.trim()));
+  return [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
 async function sbWrite(id, data){
-  let res;
-  if (data === "__delete") res = await sb.rpc("delete_story", { pass:sbPass, story_id:id });
-  else if (data.kind === "book") res = await sb.rpc("save_book", { pass:sbPass, b_title:data.title, b_subtitle:data.subtitle, b_author:data.author, b_dedication:data.dedication });
-  else res = await sb.rpc("save_story", { pass:sbPass, story_id:id, story_title:data.title, story_body:data.text, story_position:data.order });
-  if (res.error) throw res.error;
+  const stories_ = bookRef.collection("stories");
+  if (data === "__delete") return stories_.doc(id).delete();
+  if (data.kind === "book") return bookRef.set({ title:data.title, subtitle:data.subtitle, author:data.author, dedication:data.dedication, updatedAt:Date.now() }, { merge:true });
+  return stories_.doc(id).set({ title:data.title, body:data.text, position:data.order, createdAt:data.createdAt || Date.now(), updatedAt:Date.now() });
 }
 async function initSb(){
   store = { kind:"sb" };
-  sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth:{ persistSession:false, autoRefreshToken:false, detectSessionInUrl:false } });
-  sbPass = getPass();
-  if (!sbPass){ needSignIn = true; setSave("Locked"); render(); return; }
-  render(); loadSb();
+  fs = firebase.initializeApp(FIREBASE_CONFIG).firestore();
+  const p = getPass();
+  if (!p){ needSignIn = true; setSave("Locked"); render(); return; }
+  render(); await openBook(p, false);
 }
-async function loadSb(){
-  if (!sbPass) return;
-  const { data, error } = await sb.rpc("get_book", { pass:sbPass });
-  if (error){
-    if (/passcode/i.test(error.message || "")){ sbPass = ""; setPass(""); needSignIn = true; gateMsg = "That passcode didn't work. Check it and try again."; setSave("Locked"); render(); }
-    else setSave("Couldn't load the book. Reload to try again.");
-    return;
+async function openBook(p, create){
+  const ref = fs.collection("books").doc(await hashPass(p));
+  let snap;
+  try { snap = await ref.get(); }
+  catch { needSignIn = true; gateMsg = "Couldn't reach the book. Check your connection and try again."; setSave("Offline"); render(); return; }
+  if (!snap.exists){
+    if (!create){ setPass(""); needSignIn = true; pendingCreate = p; gateMsg = "No book uses that passcode. Check it and try again."; setSave("Locked"); render(); return; }
+    await ref.set({ ...DEFAULT_BOOK, createdAt:Date.now() });
   }
-  const firstLoad = needSignIn || !sbUser;
-  needSignIn = false; sbUser = { email:"" };
-  const b = data?.book || {};
-  if (!document.activeElement?.closest?.(".bookinfo")) book = { title:b.title ?? DEFAULT_BOOK.title, subtitle:b.subtitle ?? DEFAULT_BOOK.subtitle, author:b.author ?? DEFAULT_BOOK.author, dedication:b.dedication || "" };
-  const next = {};
-  (data?.stories || []).forEach(r => { next[r.id] = { id:r.id, title:r.title || "", text:r.body || "", order:r.position ?? 0, createdAt:Date.parse(r.created_at) || 0 }; });
-  if (editingId && stories[editingId]) next[editingId] = stories[editingId];
-  stories = next;
-  if (firstLoad) setSave("Shared book · saved");
-  if (!sbPoll){
-    sbPoll = setInterval(() => { if (!document.hidden) loadSb(); }, 15000);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) loadSb(); });
-  }
+  setPass(p); bookRef = ref; needSignIn = false; pendingCreate = ""; gateMsg = ""; sbUser = {};
+  subscribe();
+  if (!snap.exists || !snap.data()?.importedFromSupabase) importOld(p);
+}
+function subscribe(){
+  unsubs.forEach(u => u());
+  const fail = () => setSave("Couldn't load the book. Reload to try again.");
+  unsubs = [
+    bookRef.onSnapshot(d => {
+      const b = d.data() || {};
+      if (!document.activeElement?.closest?.(".bookinfo")) book = { title:b.title ?? DEFAULT_BOOK.title, subtitle:b.subtitle ?? DEFAULT_BOOK.subtitle, author:b.author ?? DEFAULT_BOOK.author, dedication:b.dedication || "" };
+      afterSnap();
+    }, fail),
+    bookRef.collection("stories").onSnapshot(q => {
+      const next = {};
+      q.forEach(d => { const r = d.data(); next[d.id] = { id:d.id, title:r.title || "", text:r.body || "", order:r.position ?? 0, createdAt:r.createdAt || 0 }; });
+      if (editingId && stories[editingId]) next[editingId] = stories[editingId];
+      stories = next; afterSnap();
+    }, fail)
+  ];
+}
+function afterSnap(){
+  if (firstSnap){ setSave("Shared book · saved"); firstSnap = false; }
   if (!editingId && !document.activeElement?.closest?.(".bookinfo")) render(); else renderHeader();
 }
-function lockBook(){ sbPass = ""; setPass(""); sbUser = null; stories = {}; needSignIn = true; gateMsg = ""; setSave("Locked"); render(); }
+// Copy stories from the old Supabase book (same passcode) the first time it answers.
+async function importOld(p){
+  try {
+    const r = await fetch(OLD_SUPABASE_URL + "/rest/v1/rpc/get_book", { method:"POST", headers:{ apikey:OLD_SUPABASE_KEY, "Content-Type":"application/json" }, body:JSON.stringify({ pass:p }) });
+    if (!r.ok) return;
+    const data = await r.json();
+    const batch = fs.batch();
+    (data?.stories || []).forEach(st => batch.set(bookRef.collection("stories").doc(st.id), { title:st.title || "", body:st.body || "", position:st.position ?? 0, createdAt:Date.parse(st.created_at) || Date.now(), updatedAt:Date.now() }));
+    const b = data?.book || {};
+    batch.set(bookRef, { title:b.title ?? DEFAULT_BOOK.title, subtitle:b.subtitle ?? DEFAULT_BOOK.subtitle, author:b.author ?? DEFAULT_BOOK.author, dedication:b.dedication || "", importedFromSupabase:true }, { merge:true });
+    await batch.commit();
+    const n = (data?.stories || []).length;
+    if (n) toast(`Copied ${n} ${n === 1 ? "story" : "stories"} from the old book`);
+  } catch {}
+}
+function lockBook(){ unsubs.forEach(u => u()); unsubs = []; setPass(""); bookRef = null; sbUser = null; stories = {}; needSignIn = true; gateMsg = ""; firstSnap = true; setSave("Locked"); render(); }
 
 function renderGate(){
   $("#view").innerHTML = `<div class="empty"><h2>Enter the book passcode</h2>
@@ -243,14 +282,16 @@ function renderGate(){
       <input class="inp" id="passIn" type="password" required autocomplete="current-password" placeholder="Passcode" aria-label="Book passcode">
       <button class="btn primary" id="unlock">Open the book</button>
     </form>
-    <p class="note${gateMsg ? " err" : ""}" id="signNote">${esc(gateMsg)}</p></div>`;
+    <p class="note${gateMsg ? " err" : ""}" id="signNote">${esc(gateMsg)}</p>
+    ${pendingCreate ? `<button class="btn quiet" id="createBook">Start a new book with this passcode instead</button>` : ""}</div>`;
   $("#signin").onsubmit = async e => {
     e.preventDefault();
     const v = $("#passIn").value.trim(); if (!v) return;
     $("#unlock").disabled = true; $("#signNote").className = "note"; $("#signNote").textContent = "Opening…";
-    sbPass = v; setPass(v); gateMsg = ""; await loadSb();
+    gateMsg = ""; await openBook(v, false);
     if ($("#unlock")) $("#unlock").disabled = false;
   };
+  $("#createBook")?.addEventListener("click", () => openBook(pendingCreate, true));
 }
 
 async function initStore(){

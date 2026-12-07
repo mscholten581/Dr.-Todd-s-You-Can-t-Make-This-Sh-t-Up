@@ -21,3 +21,20 @@ Leave out patient names, dates and other identifying details.
 ## Files
 
 - `index.html` is the whole app: one self-contained page with no build step. It loads fonts from Google Fonts, JSZip from cdnjs for the e-book export, and the Supabase client from jsDelivr. The Supabase publishable key in the page is meant to be public; access is controlled by row-level security in the database.
+
+## Keeping the database awake
+
+Free Supabase projects pause after 7 days without activity. The **Supabase keep-alive** workflow (Actions tab) pings the database every 3 days. It writes a heartbeat row when this function exists, and otherwise just reads the `book` table. Run once in Supabase → SQL Editor:
+
+```sql
+create table if not exists public.keepalive (id int primary key default 1, pinged_at timestamptz);
+alter table public.keepalive enable row level security;
+create or replace function public.keep_alive() returns void
+language sql security definer set search_path = public as $$
+  insert into keepalive (id, pinged_at) values (1, now())
+  on conflict (id) do update set pinged_at = now();
+$$;
+grant execute on function public.keep_alive() to anon;
+```
+
+If the workflow fails with curl exit 6, the project has been paused: open the Supabase dashboard, open the project and click **Restore**.

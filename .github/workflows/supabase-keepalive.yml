@@ -1,10 +1,10 @@
 name: Supabase keep-alive
 
 # Free Supabase projects pause after 7 days without activity.
-# This reads the database every 5 days so the book stays online.
+# This pings the database every 3 days so the book stays online.
 on:
   schedule:
-    - cron: "17 14 */5 * *"   # 14:17 UTC on days 1, 6, 11, 16, 21, 26, 31
+    - cron: "17 14 */3 * *"   # 14:17 UTC every 3rd day of the month
   workflow_dispatch: {}        # "Run workflow" button for a manual ping
 
 permissions:
@@ -18,18 +18,30 @@ jobs:
       # Publishable key: meant to be public (it is already in index.html).
       SUPABASE_KEY: sb_publishable_fILO3TRgJPuvt_tKGauUqQ_pOZzYc8a
     steps:
-      - name: Query the database
+      - name: Ping the database
+        shell: bash
         run: |
+          set +e   # keep going when curl fails, so the retries actually run
+          ok=0
           for attempt in 1 2 3; do
-            code=$(curl -s -o /tmp/body.txt -w "%{http_code}" \
-              "$SUPABASE_URL/rest/v1/book?select=id&limit=1" \
-              -H "apikey: $SUPABASE_KEY")
-            echo "Attempt $attempt: HTTP $code"
-            if [ "$code" = "200" ]; then exit 0; fi
+            # Preferred: write a heartbeat row (needs the keep_alive() function, see README).
+            code=$(curl -s -o /tmp/body.txt -w "%{http_code}" -X POST \
+              "$SUPABASE_URL/rest/v1/rpc/keep_alive" \
+              -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}')
+            rc=$?
+            if [ "$code" = "404" ]; then
+              # keep_alive() not installed yet: fall back to a plain read.
+              code=$(curl -s -o /tmp/body.txt -w "%{http_code}" \
+                "$SUPABASE_URL/rest/v1/book?select=id&limit=1" -H "apikey: $SUPABASE_KEY")
+              rc=$?
+            fi
+            echo "Attempt $attempt: curl exit $rc, HTTP $code"
+            if [ "$rc" = "0" ] && [ "${code:0:1}" = "2" ]; then ok=1; break; fi
             sleep 30
           done
-          echo "Supabase did not answer. If the project is paused, restore it from the Supabase dashboard."
-          cat /tmp/body.txt
+          if [ "$ok" = "1" ]; then echo "Database answered."; exit 0; fi
+          echo "::error::Supabase did not answer. curl exit 6 means the address doesn't exist, which usually means the project is PAUSED. Open supabase.com/dashboard, open the project, and click Restore."
+          cat /tmp/body.txt 2>/dev/null
           exit 1
 
       # GitHub turns off scheduled workflows after 60 days with no commits.

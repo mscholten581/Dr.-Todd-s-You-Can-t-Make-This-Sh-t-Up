@@ -158,15 +158,15 @@ const hasClaude = !!(window.claude && typeof window.claude.use === "function");
 // Shared saving on the public website (Firebase Firestore). Used only outside Claude.
 // Paste the web app config from Firebase: Project settings → Your apps → SDK setup and configuration → Config.
 const FIREBASE_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  appId: ""
+  apiKey: "AIzaSyCOj6mIMXjy0Y05b9qcC7_Ml_QPzyDwUlw",
+  authDomain: "dr-todds-stories.firebaseapp.com",
+  projectId: "dr-todds-stories",
+  appId: "1:551846204818:web:79136941fab686520c1d4b"
 };
 // The old Supabase book, read once to copy its stories into Firebase.
 const OLD_SUPABASE_URL = "https://bxskhievxihyxtsrepkf.supabase.co";
 const OLD_SUPABASE_KEY = "sb_publishable_fILO3TRgJPuvt_tKGauUqQ_pOZzYc8a";
-const useSb = !hasClaude && !!FIREBASE_CONFIG.projectId && !!(window.firebase && window.firebase.firestore);
+const useSb = !hasClaude && !!FIREBASE_CONFIG.apiKey && !!(window.firebase && window.firebase.firestore);
 let fs = null, bookRef = null, unsubs = [], sbUser = null, needSignIn = false, firstSnap = true, pendingCreate = "";
 const use = n => hasClaude ? window.claude.use(n).catch(() => null) : Promise.resolve(null);
 let store = null;               // {kind:"db"|"local"}

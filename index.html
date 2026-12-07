@@ -504,7 +504,7 @@ function renderEditor(){
   $("#del").onclick = e => {
     if (!armed){ armed=true; e.target.textContent="Tap again to delete"; setTimeout(()=>{armed=false; if($("#del")) $("#del").textContent="Delete";},3000); return; }
     clearTimeout(timers[s.id]); delete stories[s.id]; editingId=null;
-    if (store?.kind==="db") persist(s.id,"__delete"); else lsWrite();
+    if (store?.kind==="local") lsWrite(); else persist(s.id,"__delete");
     render(); toast("Story deleted");
   };
   const pb = $("#polish");
